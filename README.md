@@ -1,62 +1,71 @@
 # Fashion Retail Customer Segmentation & LTV Engine
 
-A customer segmentation and lifetime-value prediction pipeline for fashion retail transactions, featuring a multithreaded C++ acceleration layer built to handle a 31.7+ million row feature engineering bottleneck.
+**Large-Scale Retail Segmentation** is a high-throughput customer segmentation and lifetime-value (LTV) prediction engine built with **C++ (`pybind11`)**, **Python**, **pandas**, **scikit-learn**, **PyArrow/Parquet**, **Plotly**, and **Streamlit**.
 
-## Problem
+## Architecture Highlights
 
-Fashion retailers need to segment customers and predict lifetime value across millions of transactions, but standard Python tooling (like `pandas.groupby`) becomes a severe bottleneck at that scale — especially when memory constraints cause Out-Of-Memory (OOM) crashes during nightly or per-campaign runs.
+- **Multithreaded C++ RFM Engine (`cpp/`)**: Factors customer IDs into dense integers and accumulates per-thread local arrays (eliminating hashmap overhead, locks, and Python GIL bottlenecks) via `pybind11`, validated element-for-element against the `pandas` baseline.
+- **Measured Scaling Benchmarks (Kaggle H&M Dataset)**:
+  - `50,000` rows: `79.82 ms` (`pandas`) → `5.33 ms` (`C++`) (**14.9x**)
+  - `200,000` rows: `50.51 ms` → `5.29 ms` (**9.5x**)
+  - `500,000` rows: `126.10 ms` → `7.99 ms` (**15.7x**)
+  - **`31,788,324` rows:** `8,055.27 ms` → **`273.37 ms`** (**29.4x** speedup)
+- **Customer Clustering**: Segments **1.36M unique customers** into 4 actionable profiles (*Loyal High-Spenders*, *Category Loyalists*, *Seasonal Bargain Hunters*, *One-Time Buyers*) using `MiniBatchKMeans` (`k=4`) and 2D PCA.
+- **Leakage-Free LTV Prediction**: Gradient Boosting regression trained with a strict time-based split to rank customers into next-quarter spend tiers.
 
-## Approach
+## Project Structure
 
-1. **Feature engineering** — RFM (Recency, Frequency, Monetary) per customer computed via custom C++, plus highly optimized, vectorized pandas aggregations for category diversity and average basket size.
-2. **Clustering** — `MiniBatchKMeans` (k=4) on standardized features, PCA for 2D visualization, with clusters mapped to actionable profiles (e.g., "Loyal High-Spenders", "One-Time Buyers").
-3. **Lifetime value prediction** — Gradient Boosting regression predicting next-quarter spend from a customer's purchase history, split by **time** (not randomly) to prevent data leakage and reliably rank users into future spending tiers.
+```text
+.
+├── cpp/
+│   ├── bindings.cpp          # pybind11 module bindings
+│   ├── rfm_aggregate.h/.cpp  # Multithreaded dense-array RFM aggregation
+│   └── kmeans_core.h/.cpp    # C++ K-Means core
+├── python/
+│   ├── prep_real_data.py     # Dataset preparation
+│   ├── baseline_rfm.py       # Reference pandas RFM aggregation
+│   ├── benchmark.py          # Element-wise validation & scaling benchmarks
+│   ├── clustering.py         # MiniBatchKMeans & PCA pipeline
+│   ├── ltv_model.py          # Time-split Gradient Boosting LTV model
+│   └── generate_data.py      # Synthetic dataset generator
+├── dashboard/app.py          # Streamlit + Plotly visualization app
+├── DOCUMENTATION.md
+├── requirements.txt
+└── setup.py
+```
 
-## The optimization: C++ acceleration layer
+## Quick Start
 
-The RFM aggregation step was identified as the primary memory and speed bottleneck. Python's Global Interpreter Lock (GIL) and memory reallocation severely hindered scaling.
-
-- **Baseline:** `pandas.groupby().agg()` — vectorized but single-threaded, suffering from massive memory overhead on 30M+ rows.
-- **C++ layer (via pybind11):** Customer IDs are factored into dense integers. Each thread accumulates into its own full-size local array (bypassing hashmap overhead and thread locking), summing partial arrays at the end.
-
-**Every C++ result is validated element-for-element against the pandas baseline before any benchmark number is trusted.**
-
-### Benchmark results (Measured on Kaggle H&M Dataset)
-
-| Transactions | pandas (ms) | C++ (ms) | Speedup |
-|---|---|---|---|
-| 50,000 | 79.82 | 5.33 | **14.9x** |
-| 200,000 | 50.51 | 5.29 | **9.5x** |
-| 500,000 | 126.10 | 7.99 | **15.7x** |
-| **31,788,324** | **8055.27** | **273.37** | **29.4x** |
-
-*At full scale, the C++ engine achieves near $O(N)$ time complexity, executing 29x faster than standard Python pipelines while bypassing Python memory constraints entirely.*
-
-## Results
-
-- **Clustering:** 1.36 million unique customers successfully segmented into 4 profiles (Loyal High-Spenders, Category Loyalists, Seasonal Bargain Hunters, One-Time Buyers).
-- **LTV Prediction:** Gradient Boosting model deployed to accurately rank and categorize customers by projected future value, providing actionable targeting segments for marketing focus.
-- **Dashboard:** Full pipeline insights and interactive PCA visualizations served via a web dashboard.
-
-## What I'd do with more time
-
-- Distributed processing (Spark/Ray) for datasets beyond single-machine memory.
-- A real-time/streaming version (segment updates as transactions arrive).
-- Churn prediction as a complementary model to LTV.
-- Replace manual cluster labeling with an automated profile-to-name mapping.
-
-## How to run
+### 1. Install Dependencies & Build C++ Extension
 
 ```bash
-# 1. Build the C++ extension
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 pip install pybind11
 python setup.py build_ext --inplace
+```
 
-# 2. Run the pipeline (Requires dataset in /data)
-python python/benchmark.py       # C++ vs pandas benchmark + validation
-python python/clustering.py      # segmentation
-python python/ltv_model.py       # LTV prediction
+### 2. Run Pipeline & Benchmarks
 
-# 3. Launch the dashboard
-pip install streamlit plotly
+```bash
+python python/benchmark.py
+python python/clustering.py
+python python/ltv_model.py
+```
+
+### 3. Launch the Dashboard
+
+```bash
 streamlit run dashboard/app.py
+```
+
+## Entrypoints
+
+This project provides C++/Python pipeline scripts and a Streamlit dashboard rather than an HTTP API:
+
+- `python/prep_real_data.py` — Prepares raw Kaggle H&M transactions into Parquet.
+- `python/benchmark.py` — Validates C++ RFM parity against `pandas` and measures latency.
+- `python/clustering.py` — Runs `MiniBatchKMeans` (`k=4`) and PCA projection.
+- `python/ltv_model.py` — Trains and evaluates the time-split Gradient Boosting LTV model.
+- `dashboard/app.py` — Interactive Streamlit + Plotly insights UI.
